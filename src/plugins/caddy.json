@@ -1,0 +1,8 @@
+{
+  "name": "caddy",
+  "image": "caddy",
+  "fields": {
+    "message": "{msg}",
+    "level": "{level}"
+  }
+}

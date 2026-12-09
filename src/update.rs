@@ -1,5 +1,6 @@
 use crate::{
-    command::Command,
+    command::{Command, DockerCommand},
+    docker::Container,
     input::TextInput,
     log_line::LogLine,
     message::{Message, SearchEdit},
@@ -23,8 +24,8 @@ pub fn update(model: &mut Model, msg: Message) -> Vec<Command> {
 fn handle(model: &mut Model, msg: Message, commands: &mut Vec<Command>) -> Option<Message> {
     match msg {
         Message::Quit => quit(model),
-        Message::LogsReceived(raw_lines) => receive_logs(model, raw_lines),
-        Message::ContainersListed(_) => None,
+        Message::LogsReceived(raw_lines) => receive_logs(model, raw_lines, commands),
+        Message::ContainersListed(containers) => containers_listed(model, containers, commands),
         Message::HttpResponded => None,
         Message::KeyPressed(event) => handle_key_event(model, &event),
         Message::Resize => None,
@@ -123,9 +124,9 @@ fn quit(model: &mut Model) -> Option<Message> {
     None
 }
 
-fn receive_logs(model: &mut Model, raw_lines: Vec<String>) -> Option<Message> {
+fn receive_logs(model: &mut Model, raw_lines: Vec<String>, commands: &mut Vec<Command>) -> Option<Message> {
     for raw in raw_lines {
-        let line = LogLine::parse(&raw);
+        let line = LogLine::parse(&raw, &model.parsers, model.container_images_state.images());
         if !line.container.is_empty() && !model.all_containers.contains(&line.container) {
             model.all_containers.insert(line.container.clone());
         }
@@ -142,6 +143,37 @@ fn receive_logs(model: &mut Model, raw_lines: Vec<String>) -> Option<Message> {
         model.lines.drain(..excess);
     }
     model.scroll_back = model.scroll_back.min(model.visible_count());
+    refresh_container_images(model, commands);
+    None
+}
+
+fn refresh_container_images(model: &mut Model, commands: &mut Vec<Command>) {
+    if model.container_images_state.start_refresh(&model.all_containers) {
+        commands.push(Command::Docker(DockerCommand::ListContainers));
+    }
+}
+
+fn containers_listed(
+    model: &mut Model,
+    containers: Vec<Container>,
+    commands: &mut Vec<Command>,
+) -> Option<Message> {
+    let changed = model.container_images_state.finish_refresh(containers);
+
+    // reparse lines without a definition
+    for line in model.lines.iter_mut().filter(|l| changed.contains(&l.container)) {
+        line.reparse(
+            &model.parsers,
+            model.container_images_state.image_of(&line.container),
+        );
+        if let Some(level) = line.level {
+            model.all_levels.insert(level);
+        }
+    }
+    model.scroll_back = model.scroll_back.min(model.visible_count());
+
+    // containers that showed up in the logs while the refresh was running get one more
+    refresh_container_images(model, commands);
     None
 }
 
@@ -222,5 +254,98 @@ fn apply_search_edit(model: &mut Model, edit: SearchEdit) -> Option<Message> {
 fn toggle<T: Eq + Hash>(set: &mut HashSet<T>, value: T) {
     if !set.remove(&value) {
         set.insert(value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{model::ContainerImageState, plugins::Parsers};
+
+    const CADDY_LINE: &str = r#"web-1 | 2026-12-03T10:00:00.1Z {"level":"warn","msg":"slow"}"#;
+    const LIST: Command = Command::Docker(DockerCommand::ListContainers);
+
+    fn container(name: &str, image: &str) -> Container {
+        Container {
+            id: String::new(),
+            name: name.into(),
+            service: String::new(),
+            project: String::new(),
+            image: image.into(),
+            state: "running".into(),
+            status: String::new(),
+            health: String::new(),
+            exit_code: 0,
+        }
+    }
+
+    fn logs(line: &str) -> Message {
+        Message::LogsReceived(vec![line.into()])
+    }
+
+    #[test]
+    fn known_container_does_not_refresh() {
+        let mut model = Model::new(Parsers::built_in(), vec![container("web-1", "caddy:2")]);
+        assert_eq!(update(&mut model, logs(CADDY_LINE)), vec![]);
+        assert_eq!(model.lines[0].parsed_message.as_deref(), Some("slow"));
+    }
+
+    #[test]
+    fn unknown_container_refreshes_once_and_reparses() {
+        let mut model = Model::new(Parsers::built_in(), Vec::new());
+
+        assert_eq!(update(&mut model, logs(CADDY_LINE)), vec![LIST]);
+        assert_eq!(model.lines[0].parsed_message, None);
+        // no second request while the first is running
+        assert_eq!(update(&mut model, logs(CADDY_LINE)), vec![]);
+
+        let listed = Message::ContainersListed(vec![container("web-1", "caddy:2")]);
+        assert_eq!(update(&mut model, listed), vec![]);
+        assert!(matches!(
+            model.container_images_state,
+            ContainerImageState::ContainerList { .. }
+        ));
+        assert!(
+            model
+                .lines
+                .iter()
+                .all(|l| l.parsed_message.as_deref() == Some("slow"))
+        );
+        assert!(model.all_levels.contains(&crate::plugins::LogLevel::Warn));
+    }
+
+    #[test]
+    fn container_missing_from_ps_is_not_refreshed_again() {
+        let mut model = Model::new(Parsers::built_in(), Vec::new());
+        assert_eq!(update(&mut model, logs(CADDY_LINE)), vec![LIST]);
+        assert_eq!(update(&mut model, Message::ContainersListed(vec![])), vec![]);
+        assert_eq!(update(&mut model, logs(CADDY_LINE)), vec![]);
+    }
+
+    #[test]
+    fn container_seen_during_refresh_gets_another_one() {
+        let mut model = Model::new(Parsers::built_in(), Vec::new());
+        assert_eq!(update(&mut model, logs(CADDY_LINE)), vec![LIST]);
+        assert_eq!(
+            update(&mut model, logs(&CADDY_LINE.replace("web-1", "web-2"))),
+            vec![]
+        );
+
+        let listed = Message::ContainersListed(vec![container("web-1", "caddy:2")]);
+        assert_eq!(update(&mut model, listed), vec![LIST]);
+    }
+
+    #[test]
+    fn follow_up_message_is_handled_in_the_same_call() {
+        let mut model = Model {
+            scroll_back: 5,
+            ..Model::new(Parsers::built_in(), Vec::new())
+        };
+        update(&mut model, Message::OpenSearch);
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        // key -> SearchEdit -> Follow, with no message sent back through the channel
+        assert_eq!(update(&mut model, Message::KeyPressed(key)), vec![]);
+        assert_eq!(model.search.as_ref().unwrap().text(), "x");
+        assert_eq!(model.scroll_back, 0);
     }
 }

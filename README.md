@@ -44,5 +44,41 @@ In search, type to filter, use `←`/`→`, `Home`/`End` to move the cursor and 
 
 ## Adding a log parser
 
-Parsers live in `src/plugins/`. Implement the `MessageParser` trait and register the parser in the
-`PARSERS` list in `src/plugins/mod.rs`. The first parser that succeeds sets the line's level and message.
+Parsers for JSON log messages are described by definition files. Each target is a template that
+builds its value from keys of the JSON message:
+
+```json
+{
+  "name": "caddy",
+  "image": "caddy",
+  "fields": {
+    "message": "{logger}: {msg}",
+    "level": "{level}"
+  }
+}
+```
+
+- `message`: the text shown in the LOG column.
+- `level`: must render to a log level name (trace, debug, info, warn, error), case ignored.
+
+In templates, `{key}` inserts a value, `{a.b}` reads a nested key, `{a|b}` uses the first key
+that is present and not `null` (e.g. `{message|error}`), and `{{` / `}}` are literal braces. Strings are inserted as-is, numbers and booleans as JSON. A message matches only if
+every key used by the templates is present (and not `null`), so `{logger}` above would skip
+lines without a `logger` key. Other keys are ignored.
+
+`image` limits the definition to containers running that image. It is compared without the tag
+or registry, so `caddy` matches `caddy:2-alpine` and `docker.io/library/caddy:2`. Without
+`image`, the definition is tried for every container. Images are read with `docker-compose ps -a`
+at startup, and again in the background when a container with no known image shows up in the logs;
+its earlier lines are then parsed again.
+
+### Your own plugins
+
+Put definition files (`*.json`) in `$HOME/.config/dockerlogs/plugins/`. They are loaded at
+startup in file name order and tried before the built-in ones. If a file is invalid, application
+exits with an error naming the file.
+
+### Built-in plugins
+
+Built-in definitions live in `src/plugins/` and are listed in `DEFINITIONS` in `src/plugins/mod.rs`.
+They are embedded at build time.

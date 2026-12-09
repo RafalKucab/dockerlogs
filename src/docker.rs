@@ -2,7 +2,7 @@ use crate::message::Message;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     process::{Child, Command, Stdio},
     sync::mpsc::{self},
     thread,
@@ -60,7 +60,8 @@ fn parse_ps_output(output: &str) -> Result<Vec<Container>> {
 }
 
 // launch new proccess to get docker logs
-pub fn spawn_logger(sender: mpsc::Sender<Message>) -> Result<Child> {
+// streams `docker-compose logs -f`, sending lines in `LogsReceived` batches of up to `batch_size`
+pub fn spawn_logger(sender: mpsc::Sender<Message>, batch_size: usize) -> Result<Child> {
     let mut child = Command::new("docker-compose")
         .args(["logs", "-f", "-t", "--no-color"])
         .stdout(Stdio::piped())
@@ -70,29 +71,97 @@ pub fn spawn_logger(sender: mpsc::Sender<Message>) -> Result<Child> {
 
     let stdout = child.stdout.take().context("no stdout from child")?;
 
-    thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut buffer = Vec::new();
-        loop {
-            buffer.clear();
-            match reader.read_until(b'\n', &mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buffer).trim_end().to_string();
-                    if sender.send(Message::LogsReceived(vec![line])).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
+    thread::spawn(move || forward_lines(BufReader::new(stdout), batch_size, &sender));
 
     Ok(child)
+}
+
+fn forward_lines<R: Read>(mut reader: BufReader<R>, batch_size: usize, sender: &mpsc::Sender<Message>) {
+    let batch_size = batch_size.max(1);
+    let mut batch = Vec::with_capacity(batch_size);
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        let done = matches!(reader.read_until(b'\n', &mut buffer), Ok(0) | Err(_));
+        if !done {
+            batch.push(String::from_utf8_lossy(&buffer).trim_end().to_string());
+        }
+
+        let flush = done || batch.len() >= batch_size || reader.buffer().is_empty();
+        if flush && !batch.is_empty() {
+            let lines = std::mem::replace(&mut batch, Vec::with_capacity(batch_size));
+            if sender.send(Message::LogsReceived(lines)).is_err() {
+                return;
+            }
+        }
+        if done {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Chunks(std::collections::VecDeque<&'static str>);
+
+    impl Read for Chunks {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(chunk) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            buf[..chunk.len()].copy_from_slice(chunk.as_bytes());
+            Ok(chunk.len())
+        }
+    }
+
+    fn batches(chunks: &[&'static str], batch_size: usize) -> Vec<Vec<String>> {
+        let (sender, receiver) = mpsc::channel();
+        let reader = BufReader::new(Chunks(chunks.iter().copied().collect()));
+        forward_lines(reader, batch_size, &sender);
+        drop(sender);
+        receiver
+            .iter()
+            .map(|message| match message {
+                Message::LogsReceived(lines) => lines,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn burst_is_sent_in_full_batches_and_the_rest_at_the_end() {
+        let burst = "1\n2\n3\n4\n5\n6\n7\n";
+        assert_eq!(
+            batches(&[burst], 3),
+            [vec!["1", "2", "3"], vec!["4", "5", "6"], vec!["7"]]
+        );
+    }
+
+    #[test]
+    fn lines_are_not_held_back_when_no_more_output_is_waiting() {
+        // two lines, then the process goes quiet before the third: the first two go out at once
+        assert_eq!(batches(&["a\nb\n", "c\n"], 5), [vec!["a", "b"], vec!["c"]]);
+    }
+
+    #[test]
+    fn trims_line_endings_and_keeps_a_last_line_without_newline() {
+        assert_eq!(batches(&["a\r\nb"], 5), [vec!["a", "b"]]);
+    }
+
+    #[test]
+    fn batch_size_zero_is_treated_as_one() {
+        assert_eq!(batches(&["a\nb\n"], 0), [vec!["a"], vec!["b"]]);
+    }
+
+    #[test]
+    fn stops_when_the_receiver_is_gone() {
+        let (sender, receiver) = mpsc::channel();
+        drop(receiver);
+        let reader = BufReader::new(Chunks(["a\n", "b\n"].into_iter().collect()));
+        forward_lines(reader, 1, &sender); // returns instead of reading on
+    }
 
     // a real line from `docker-compose ps -a --format json` (compose 5.x), trimmed labels
     const LINE: &str = r#"{"Command":"\"/usr/local/bin/aler…\"","CreatedAt":"2026-12-02 14:46:52 +0100 CET","ExitCode":0,"Health":"","ID":"a4e044265d3c","Image":"iot/alerts:latest","Labels":"a=b","LocalVolumes":"0","Name":"alerts-1","Names":"alerts-1","Networks":"iot_default","Ports":"","Project":"iot","Publishers":[],"RunningFor":"5 days ago","Service":"alerts","Size":"0B","State":"running","Status":"Up 5 days"}"#;

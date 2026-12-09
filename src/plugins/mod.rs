@@ -1,9 +1,14 @@
-use serde::Deserialize;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-pub mod caddy;
+use anyhow::{Context, Result};
+use parser_definition::DefinitionParser;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(rename_all = "lowercase")]
+pub mod parser_definition;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LogLevel {
     Trace,
     Debug,
@@ -22,6 +27,12 @@ impl LogLevel {
             LogLevel::Error => "ERROR",
         }
     }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Trace, Self::Debug, Self::Info, Self::Warn, Self::Error]
+            .into_iter()
+            .find(|l| l.as_str().eq_ignore_ascii_case(name))
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -30,14 +41,157 @@ pub struct ParsedMessage {
     pub message: String,
 }
 
-pub trait MessageParser {
-    fn parse(message: &str) -> anyhow::Result<ParsedMessage>;
+const DEFINITIONS: &[&str] = &[include_str!("caddy.json")];
+
+#[derive(Debug)]
+pub struct Parsers(Vec<DefinitionParser>);
+
+impl Parsers {
+    #[cfg(test)]
+    pub fn built_in() -> Self {
+        Self(built_in())
+    }
+
+    // parses `message` with the first definition that applies to the container's `image` and matches
+    pub fn parse(&self, image: Option<&str>, message: &str) -> Option<ParsedMessage> {
+        self.0
+            .iter()
+            .filter(|parser| parser.applies_to(image))
+            .find_map(|parser| parser.parse(message).ok())
+    }
 }
 
-type ParseFn = fn(&str) -> anyhow::Result<ParsedMessage>;
+// user plugins from `$HOME/.config/dockerlogs/plugins/*.json` (in file name order), then the
+// built-in ones, so user plugins win
+pub fn load() -> Result<Parsers> {
+    let mut parsers = match plugins_dir() {
+        Some(dir) => load_dir(&dir)?,
+        None => Vec::new(),
+    };
+    parsers.extend(built_in());
+    Ok(Parsers(parsers))
+}
 
-const PARSERS: &[ParseFn] = &[caddy::Caddy::parse];
+fn plugins_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".config/dockerlogs/plugins"))
+}
 
-pub fn parse_message(message: &str) -> Option<ParsedMessage> {
-    PARSERS.iter().find_map(|parse| parse(message).ok())
+fn load_dir(dir: &Path) -> Result<Vec<DefinitionParser>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("failed to read {}", dir.display())),
+    };
+
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry
+            .with_context(|| format!("failed to read {}", dir.display()))?
+            .path();
+        if path.is_file() && path.extension().is_some_and(|ext| ext == "json") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+
+    paths
+        .iter()
+        .map(|path| {
+            let json =
+                fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+            DefinitionParser::from_json(&json).with_context(|| format!("invalid plugin {}", path.display()))
+        })
+        .collect()
+}
+
+fn built_in() -> Vec<DefinitionParser> {
+    DEFINITIONS
+        .iter()
+        .map(|json| DefinitionParser::from_json(json).expect("built-in parser definition is invalid"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lazydlogs-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn built_in_definitions_are_valid() {
+        assert_eq!(built_in().len(), DEFINITIONS.len());
+    }
+
+    // an alert definition like the one in `~/.config/dockerlogs/plugins`, plus the built-in ones
+    fn with_alert() -> Parsers {
+        let alert = r#"{"name":"alert","image":"iot_telemetry/alerts",
+            "fields":{"message":"{message|error}","level":"{level}"}}"#;
+        let mut parsers = vec![DefinitionParser::from_json(alert).unwrap()];
+        parsers.extend(built_in());
+        Parsers(parsers)
+    }
+
+    #[test]
+    fn picks_definition_by_image() {
+        let parsers = with_alert();
+        let line = r#"{"level":"warn","message":"from alerts","msg":"from caddy"}"#;
+        let message = |image| parsers.parse(image, line).map(|p| p.message);
+        assert_eq!(
+            message(Some("iot_telemetry/alerts:latest")).unwrap(),
+            "from alerts"
+        );
+        assert_eq!(message(Some("caddy:2")).unwrap(), "from caddy");
+        assert_eq!(message(Some("postgres:16")), None);
+        assert_eq!(message(None), None);
+    }
+
+    #[test]
+    fn parses_real_alerts_line() {
+        let line = r#"{"timestamp":"2026-12-06T21:19:27.802053Z","level":"WARN","name":"Export.Failed.Exhausted","retries":3,"message":"OTLP export exhausted retries","target":"opentelemetry-otlp"}"#;
+        let parsed = with_alert()
+            .parse(Some("iot_telemetry/alerts:latest"), line)
+            .unwrap();
+        assert_eq!(parsed.level, LogLevel::Warn);
+        assert_eq!(parsed.message, "OTLP export exhausted retries");
+    }
+
+    #[test]
+    fn missing_dir_is_not_an_error() {
+        assert!(
+            load_dir(Path::new("/nonexistent/lazydlogs/plugins"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn loads_json_files_in_name_order() {
+        let dir = temp_dir("load");
+        let def =
+            |msg: &str| format!(r#"{{"name":"{msg}","fields":{{"message":"{{{msg}}}","level":"{{lvl}}"}}}}"#);
+        fs::write(dir.join("b.json"), def("second")).unwrap();
+        fs::write(dir.join("a.json"), def("first")).unwrap();
+        fs::write(dir.join("notes.txt"), "not a plugin").unwrap();
+
+        let parsers = load_dir(&dir).unwrap();
+        assert_eq!(parsers.len(), 2);
+        let line = r#"{"lvl":"info","first":"from a","second":"from b"}"#;
+        assert_eq!(parsers[0].parse(line).unwrap().message, "from a");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_file_names_the_path() {
+        let dir = temp_dir("invalid");
+        fs::write(dir.join("broken.json"), "{").unwrap();
+        let err = format!("{:#}", load_dir(&dir).unwrap_err());
+        assert!(err.contains("broken.json"), "{err}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -6,6 +6,7 @@ use ratatui::{
 use std::{sync::mpsc, thread};
 
 use crate::{
+    config::Config,
     docker,
     effects::Effects,
     message::Message,
@@ -15,6 +16,7 @@ use crate::{
 };
 
 pub struct App {
+    config: Config,
     model: Model,
     effects: Effects,
 
@@ -23,11 +25,12 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(model: Model) -> Self {
+    pub fn new(config: Config, model: Model) -> Self {
         // create communication channel
         let (sender, receiver) = mpsc::channel();
 
         Self {
+            config,
             model,
             effects: Effects::new(sender.clone()),
             sender,
@@ -37,7 +40,7 @@ impl App {
 
     pub fn run(&mut self, termial: &mut DefaultTerminal) -> Result<()> {
         self.init_event_reader();
-        let mut child = docker::spawn_logger(self.sender.clone())?;
+        let mut child = docker::spawn_logger(self.sender.clone(), self.config.log_batch_size)?;
 
         termial.draw(|frame| view(&(&self).model, frame))?;
 
