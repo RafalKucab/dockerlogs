@@ -42,6 +42,21 @@ In the filter popups, use `↑`/`↓` (or `k`/`j`) to move, `space` to toggle an
 
 In search, type to filter, use `←`/`→`, `Home`/`End` to move the cursor and `Esc` to close.
 
+## Configuration
+
+Settings are read at startup from `$HOME/.config/dockerlogs/config.json`. The file is optional,
+and any setting left out keeps its default value. Unknown settings are an error.
+
+```json
+{
+  "log_batch_size": 5
+}
+```
+
+| Setting          | Default | Meaning                                                    |
+|------------------|---------|------------------------------------------------------------|
+| `log_batch_size` | `5`     | Most log lines sent to the view at once while logs stream. |
+
 ## Adding a log parser
 
 Parsers for JSON log messages are described by definition files. Each target is a template that
