@@ -7,6 +7,7 @@ use std::{sync::mpsc, thread};
 
 use crate::{
     docker,
+    effects::Effects,
     message::Message,
     model::{Model, RunningState},
     update::update,
@@ -15,6 +16,7 @@ use crate::{
 
 pub struct App {
     model: Model,
+    effects: Effects,
 
     sender: mpsc::Sender<Message>,
     receiver: mpsc::Receiver<Message>,
@@ -27,6 +29,7 @@ impl App {
 
         Self {
             model,
+            effects: Effects::new(sender.clone()),
             sender,
             receiver,
         }
@@ -59,8 +62,8 @@ impl App {
     }
 
     fn handle_message(&mut self, message: Message) {
-        if let Some(next) = update(&mut self.model, message) {
-            self.sender.send(next).expect("Sending message via mpsc failed");
+        for command in update(&mut self.model, message) {
+            self.effects.run(command);
         }
     }
 

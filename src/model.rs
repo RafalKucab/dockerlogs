@@ -22,7 +22,7 @@ pub enum DisplayMode {
 pub struct Model {
     pub running_state: RunningState,
     pub lines: Vec<LogLine>,
-    /// lines scrolled up from the bottom, counted in the filtered view. 0 = follow tail.
+    // lines scrolled up from the bottom, counted in the filtered view. 0 = follow tail.
     pub scroll_back: usize,
     pub all_containers: BTreeSet<String>,
     pub filtered_containers: HashSet<String>,

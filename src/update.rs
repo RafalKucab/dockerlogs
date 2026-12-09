@@ -1,4 +1,5 @@
 use crate::{
+    command::Command,
     input::TextInput,
     log_line::LogLine,
     message::{Message, SearchEdit},
@@ -10,10 +11,21 @@ use crate::{
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::{collections::HashSet, hash::Hash};
 
-pub fn update(model: &mut Model, msg: Message) -> Option<Message> {
+pub fn update(model: &mut Model, msg: Message) -> Vec<Command> {
+    let mut commands = Vec::new();
+    let mut next = Some(msg);
+    while let Some(msg) = next {
+        next = handle(model, msg, &mut commands);
+    }
+    commands
+}
+
+fn handle(model: &mut Model, msg: Message, commands: &mut Vec<Command>) -> Option<Message> {
     match msg {
         Message::Quit => quit(model),
         Message::LogsReceived(raw_lines) => receive_logs(model, raw_lines),
+        Message::ContainersListed(_) => None,
+        Message::HttpResponded => None,
         Message::KeyPressed(event) => handle_key_event(model, &event),
         Message::Resize => None,
 

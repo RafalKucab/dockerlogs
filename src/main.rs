@@ -1,9 +1,10 @@
+use crate::{app::App, model::Model};
 use anyhow::Result;
 
-use crate::{app::App, model::Model};
-
 mod app;
+mod command;
 mod docker;
+mod effects;
 mod fuzzy;
 mod input;
 mod log_line;

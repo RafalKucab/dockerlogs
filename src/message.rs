@@ -1,9 +1,12 @@
+use crate::docker::Container;
 use ratatui::crossterm::event::KeyEvent;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     Quit,
     LogsReceived(Vec<String>),
+    ContainersListed(Vec<Container>),
+    HttpResponded,
     KeyPressed(KeyEvent),
     Resize,
 
