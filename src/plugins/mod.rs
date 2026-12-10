@@ -15,6 +15,7 @@ pub enum LogLevel {
     Info,
     Warn,
     Error,
+    Fatal,
 }
 
 impl LogLevel {
@@ -25,13 +26,26 @@ impl LogLevel {
             LogLevel::Info => "INFO",
             LogLevel::Warn => "WARN",
             LogLevel::Error => "ERROR",
+            LogLevel::Fatal => "FATAL",
         }
     }
 
+    // level names, case ignored, plus `warning`
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Trace, Self::Debug, Self::Info, Self::Warn, Self::Error]
-            .into_iter()
-            .find(|l| l.as_str().eq_ignore_ascii_case(name))
+        let level = [
+            Self::Trace,
+            Self::Debug,
+            Self::Info,
+            Self::Warn,
+            Self::Error,
+            Self::Fatal,
+        ]
+        .into_iter()
+        .find(|l| l.as_str().eq_ignore_ascii_case(name));
+        level.or_else(|| match name.to_ascii_lowercase().as_str() {
+            "warning" => Some(Self::Warn),
+            _ => None,
+        })
     }
 }
 
@@ -41,7 +55,14 @@ pub struct ParsedMessage {
     pub message: String,
 }
 
-const DEFINITIONS: &[&str] = &[include_str!("caddy.json")];
+const DEFINITIONS: &[&str] = &[
+    include_str!("caddy.json"),
+    include_str!("grafana.json"),
+    include_str!("alloy.json"),
+    include_str!("loki.json"),
+    include_str!("prometheus.json"),
+    include_str!("kafka.json"),
+];
 
 #[derive(Debug)]
 pub struct Parsers(Vec<DefinitionParser>);
@@ -159,6 +180,67 @@ mod tests {
             .unwrap();
         assert_eq!(parsed.level, LogLevel::Warn);
         assert_eq!(parsed.message, "OTLP export exhausted retries");
+    }
+
+    #[test]
+    fn level_names_and_aliases() {
+        assert_eq!(LogLevel::from_name("WARN"), Some(LogLevel::Warn));
+        assert_eq!(LogLevel::from_name("Warning"), Some(LogLevel::Warn));
+        assert_eq!(LogLevel::from_name("WARNING"), Some(LogLevel::Warn));
+        assert_eq!(LogLevel::from_name("fatal"), Some(LogLevel::Fatal));
+        assert_eq!(LogLevel::from_name("FATAL"), Some(LogLevel::Fatal));
+        assert_eq!(LogLevel::from_name("info"), Some(LogLevel::Info));
+        assert_eq!(LogLevel::from_name("loud"), None);
+    }
+
+    // lines taken from the running containers
+    #[test]
+    fn parses_real_text_logs() {
+        let parsers = Parsers::built_in();
+        let parse = |image, line| parsers.parse(Some(image), line).map(|p| (p.level, p.message));
+        let cases = [
+            (
+                "grafana/grafana:latest",
+                r#"logger=bleve-backend namespace=default group=folder.grafana.app resource=folders reason=search t=2026-12-10T11:36:45.914634012Z level=info msg="Building index using memory""#,
+                LogLevel::Info,
+                "Building index using memory",
+            ),
+            (
+                "grafana/alloy:latest",
+                r#"ts=2026-12-10T11:00:01.87069855Z level=info msg="now listening for http traffic" service=http addr=0.0.0.0:12345"#,
+                LogLevel::Info,
+                "now listening for http traffic",
+            ),
+            (
+                "grafana/loki:latest",
+                r#"level=error ts=2026-12-10T11:00:01.641291508Z caller=ratestore.go:110 msg="error getting ingester clients" err="empty ring""#,
+                LogLevel::Error,
+                "error getting ingester clients",
+            ),
+            (
+                "prom/prometheus:latest",
+                r#"time=2026-12-10T11:00:31.326Z level=INFO source=head.go:1601 msg="WAL checkpoint complete" component=tsdb first=6 last=9 duration=60.427625ms"#,
+                LogLevel::Info,
+                "WAL checkpoint complete",
+            ),
+            (
+                "apache/kafka:latest",
+                "[2026-12-10 11:00:36,511] INFO [GroupCoordinator id=1 topic=__consumer_offsets partition=0] Stabilized group order generation 1 with 1 members. (org.apache.kafka.coordinator.group.GroupMetadataManager)",
+                LogLevel::Info,
+                "[GroupCoordinator id=1 topic=__consumer_offsets partition=0] Stabilized group order generation 1 with 1 members.",
+            ),
+            (
+                "apache/kafka:latest",
+                "[2026-12-10 11:10:38,766] WARN Session expired (reason: timeout)",
+                LogLevel::Warn,
+                "Session expired (reason: timeout)",
+            ),
+        ];
+        for (image, line, level, message) in cases {
+            assert_eq!(parse(image, line), Some((level, message.to_string())), "{image}");
+        }
+        // kafka's startup script prints plain text
+        assert_eq!(parse("apache/kafka:latest", "===> Configuring ..."), None);
     }
 
     #[test]

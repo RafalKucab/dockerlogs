@@ -1,0 +1,9 @@
+{
+  "name": "grafana",
+  "image": "grafana/grafana",
+  "format": "logfmt",
+  "fields": {
+    "message": "{msg}",
+    "level": "{level}"
+  }
+}

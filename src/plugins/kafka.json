@@ -1,0 +1,10 @@
+{
+  "name": "kafka",
+  "image": "apache/kafka",
+  "format": "regex",
+  "pattern": "^\\[(?<time>[^\\]]+)\\] (?<level>[A-Z]+) (?<message>.*?)(?: \\((?<logger>[\\w.$]+)\\))?$",
+  "fields": {
+    "message": "{message}",
+    "level": "{level}"
+  }
+}

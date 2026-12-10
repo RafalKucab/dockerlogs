@@ -1,0 +1,9 @@
+{
+  "name": "prometheus",
+  "image": "prom/prometheus",
+  "format": "logfmt",
+  "fields": {
+    "message": "{msg}",
+    "level": "{level}"
+  }
+}

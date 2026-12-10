@@ -59,8 +59,8 @@ and any setting left out keeps its default value. Unknown settings are an error.
 
 ## Adding a log parser
 
-Parsers for JSON log messages are described by definition files. Each target is a template that
-builds its value from keys of the JSON message:
+Log parsers are described by definition files. A definition reads the message into keys
+according to its `format`, then builds each target from a template that uses those keys:
 
 ```json
 {
@@ -73,13 +73,36 @@ builds its value from keys of the JSON message:
 }
 ```
 
+- `format`: how the message is read into keys (default `json`):
+  - `json`: the message is a JSON object, its keys are used.
+  - `logfmt`: `key=value key="quoted value"` pairs, as written by Grafana, Loki, Alloy and
+    Prometheus. A key without `=` has the value `true`.
+  - `regex`: the message must match `pattern`, and each named group (`(?<name>...)`) is a key.
+    A group that takes no part in the match is missing. Templates may only use group names.
+    See the [regex syntax](https://docs.rs/regex/latest/regex/#syntax).
 - `message`: the text shown in the LOG column.
-- `level`: must render to a log level name (trace, debug, info, warn, error), case ignored.
+- `level`: must render to a log level name (trace, debug, info, warn, error, fatal), case
+  ignored. `warning` is read as warn.
 
 In templates, `{key}` inserts a value, `{a.b}` reads a nested key, `{a|b}` uses the first key
 that is present and not `null` (e.g. `{message|error}`), and `{{` / `}}` are literal braces. Strings are inserted as-is, numbers and booleans as JSON. A message matches only if
 every key used by the templates is present (and not `null`), so `{logger}` above would skip
 lines without a `logger` key. Other keys are ignored.
+
+A text log, like Kafka's, is parsed with a pattern (note the doubled backslashes in JSON):
+
+```json
+{
+  "name": "kafka",
+  "image": "apache/kafka",
+  "format": "regex",
+  "pattern": "^\\[(?<time>[^\\]]+)\\] (?<level>[A-Z]+) (?<message>.*?)(?: \\((?<logger>[\\w.$]+)\\))?$",
+  "fields": {
+    "message": "{message}",
+    "level": "{level}"
+  }
+}
+```
 
 `image` limits the definition to containers running that image. It is compared without the tag
 or registry, so `caddy` matches `caddy:2-alpine` and `docker.io/library/caddy:2`. Without
@@ -95,5 +118,6 @@ exits with an error naming the file.
 
 ### Built-in plugins
 
-Built-in definitions live in `src/plugins/` and are listed in `DEFINITIONS` in `src/plugins/mod.rs`.
+Built-in definitions cover Caddy (JSON), Grafana, Alloy, Loki, Prometheus (logfmt) and Kafka
+(regex). They live in `src/plugins/` and are listed in `DEFINITIONS` in `src/plugins/mod.rs`.
 They are embedded at build time.

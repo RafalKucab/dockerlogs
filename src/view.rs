@@ -140,13 +140,16 @@ fn level_color(level: LogLevel) -> Color {
         LogLevel::Info => Color::Green,
         LogLevel::Warn => Color::Yellow,
         LogLevel::Error => Color::Red,
+        LogLevel::Fatal => Color::Magenta,
     }
 }
 
 fn build_status_line(model: &Model) -> Line<'static> {
-    let mut status = String::from(" ");
+    let mut status = String::from("[mode: ");
     if model.scroll_back == 0 {
-        status += "[follow] ";
+        status += "follow] ";
+    } else {
+        status += "paused]"
     }
     if !model.filtered_containers.is_empty() {
         let mut names: Vec<&str> = model.filtered_containers.iter().map(String::as_str).collect();
@@ -159,12 +162,13 @@ fn build_status_line(model: &Model) -> Line<'static> {
         let names: Vec<&str> = levels.into_iter().map(LogLevel::as_str).collect();
         status += &format!("[levels: {}] ", names.join(", "));
     }
-    status += if model.raw_log { "[raw line]" } else { "[msg]" };
+    status += "[log: ";
+    status += if model.raw_log { "raw line]" } else { "parsed]" };
     Line::styled(status, Style::default().fg(Color::Yellow))
 }
 
 fn build_log_panel(model: &Model, area: Rect) -> Table<'_> {
-    let block = Block::bordered().title(" docker logs ");
+    let block = Block::bordered().title(" docker-compose logs ");
     let inner_height = (block.inner(area).height as usize).saturating_sub(1);
     let lines = model.visible_lines();
     let end = lines.len().saturating_sub(model.scroll_back);
