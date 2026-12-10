@@ -38,11 +38,11 @@ impl App {
         }
     }
 
-    pub fn run(&mut self, termial: &mut DefaultTerminal) -> Result<()> {
+    pub fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         self.init_event_reader();
         let mut child = docker::spawn_logger(self.sender.clone(), self.config.log_batch_size)?;
 
-        termial.draw(|frame| view(&(&self).model, frame))?;
+        terminal.draw(|frame| view(&self.model, frame))?;
 
         while self.model.running_state == RunningState::Running {
             // block until something happens (key, resize, log line) instead of spinning
@@ -55,7 +55,7 @@ impl App {
             }
 
             // render the current view
-            termial.draw(|frame| view(&(&self).model, frame))?;
+            terminal.draw(|frame| view(&self.model, frame))?;
         }
 
         let _ = child.kill();
@@ -73,7 +73,7 @@ impl App {
     fn init_event_reader(&self) {
         let sender = self.sender.clone();
 
-        // handle keyboard, mouse, termial resize, etc
+        // handle keyboard, mouse, terminal resize, etc
         thread::spawn(move || {
             loop {
                 // todo: make it configurable
