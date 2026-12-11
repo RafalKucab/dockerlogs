@@ -35,6 +35,7 @@ cargo run --release
 | `c`                              | container filter          |
 | `l`                              | log level filter          |
 | `t`                              | toggle raw line / message |
+| `w`                              | toggle line wrapping      |
 | `/`                              | open search               |
 | `q` / `Esc`                      | quit                      |
 

@@ -11,6 +11,10 @@ use ratatui::{
     widgets::{Block, Cell, Clear, List, ListItem, ListState, Padding, Paragraph, Row, Table},
 };
 
+const TIMESTAMP_WIDTH: u16 = 23;
+const LEVEL_WIDTH: u16 = 5;
+const COLUMN_GAPS: u16 = 3;
+
 pub fn view(model: &Model, frame: &mut Frame) {
     let search_height = if model.search.is_some() { 3 } else { 0 };
     let [logs_area, search_area, help_area] = Layout::vertical([
@@ -149,7 +153,7 @@ fn build_status_line(model: &Model) -> Line<'static> {
     if model.scroll_back == 0 {
         status += "follow] ";
     } else {
-        status += "paused]"
+        status += "paused] "
     }
     if !model.filtered_containers.is_empty() {
         let mut names: Vec<&str> = model.filtered_containers.iter().map(String::as_str).collect();
@@ -164,22 +168,58 @@ fn build_status_line(model: &Model) -> Line<'static> {
     }
     status += "[log: ";
     status += if model.raw_log { "raw line]" } else { "parsed]" };
+    if model.wrap_lines {
+        status += " [wrap]";
+    }
     Line::styled(status, Style::default().fg(Color::Yellow))
 }
 
 fn build_log_panel(model: &Model, area: Rect) -> Table<'_> {
     let block = Block::bordered().title(" docker-compose logs ");
-    let inner_height = (block.inner(area).height as usize).saturating_sub(1);
+    let inner = block.inner(area);
+    let inner_height = (inner.height as usize).saturating_sub(1);
     let lines = model.visible_lines();
     let end = lines.len().saturating_sub(model.scroll_back);
-    let start = end.saturating_sub(inner_height);
-    let visible = &lines[start..end];
-    let container_width = visible
+    // at most one row per line, so the newest `inner_height` lines are all that can be shown
+    let candidates = &lines[end.saturating_sub(inner_height)..end];
+    let container_width = candidates
         .iter()
         .map(|l| l.container.chars().count())
         .max()
         .unwrap_or(0)
         .clamp("CONTAINER".len(), 30) as u16;
+    let log_width = inner
+        .width
+        .saturating_sub(container_width + TIMESTAMP_WIDTH + LEVEL_WIDTH + COLUMN_GAPS)
+        as usize;
+
+    // each line's message split into the rows it takes
+    let wrapped: Vec<Vec<(usize, usize)>> = candidates
+        .iter()
+        .map(|line| {
+            let text = line.display_message(model.raw_log);
+            if model.wrap_lines {
+                wrap_ranges(text, log_width)
+            } else {
+                vec![(0, text.chars().count())]
+            }
+        })
+        .collect();
+    // newest lines first, as many as fit; the newest one is shown even when it is too tall
+    let mut height = 0;
+    let shown = wrapped
+        .iter()
+        .rev()
+        .take_while(|ranges| {
+            height += ranges.len();
+            height <= inner_height
+        })
+        .count()
+        .max(1)
+        .min(candidates.len());
+    let first = candidates.len() - shown;
+    let visible = candidates[first..].iter().zip(wrapped[first..].iter());
+
     let header = Row::new(["CONTAINER", "TIMESTAMP", "LEVEL", "LOG"])
         .style(Style::default().add_modifier(Modifier::BOLD));
     let query = model
@@ -187,16 +227,26 @@ fn build_log_panel(model: &Model, area: Rect) -> Table<'_> {
         .as_ref()
         .map(|s| s.text())
         .filter(|q| !q.trim().is_empty());
-    let rows = visible.iter().map(|line| {
+    let rows = visible.map(|(line, ranges)| {
         let text = line.display_message(model.raw_log);
         // the search runs on the raw message, so highlight only when the raw message is shown
-        let message = match query {
-            Some(q) if text == line.message => match fuzzy_match(q, text) {
-                Some(positions) => highlight(text, &positions),
-                None => Line::raw(text),
-            },
-            _ => Line::raw(text),
+        let positions = match query {
+            Some(q) if text == line.message => fuzzy_match(q, text).unwrap_or_default(),
+            _ => Vec::new(),
         };
+        let byte_at: Vec<usize> = text.char_indices().map(|(b, _)| b).chain([text.len()]).collect();
+        let message: Vec<Line> = ranges
+            .iter()
+            .map(|&(start, end)| {
+                let part = &text[byte_at[start]..byte_at[end]];
+                let part_positions: Vec<usize> = positions
+                    .iter()
+                    .filter(|&&p| p >= start && p < end)
+                    .map(|p| p - start)
+                    .collect();
+                highlight(part, &part_positions)
+            })
+            .collect();
         Row::new([
             Cell::from(Span::styled(
                 line.container.as_str(),
@@ -212,19 +262,43 @@ fn build_log_panel(model: &Model, area: Rect) -> Table<'_> {
             }),
             Cell::from(message),
         ])
+        .height(ranges.len() as u16)
     });
 
     Table::new(
         rows,
         [
             Constraint::Length(container_width),
-            Constraint::Length(23),
-            Constraint::Length(5),
+            Constraint::Length(TIMESTAMP_WIDTH),
+            Constraint::Length(LEVEL_WIDTH),
             Constraint::Fill(1),
         ],
     )
     .header(header)
     .block(block)
+}
+
+// splits `text` into rows at most `width` chars wide, as char index ranges
+// rows break at the last space that fits
+fn wrap_ranges(text: &str, width: usize) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while width > 0 && chars.len() - start > width {
+        let limit = start + width;
+        match (start + 1..=limit).rev().find(|&i| chars[i] == ' ') {
+            Some(space) => {
+                ranges.push((start, space));
+                start = space + 1;
+            }
+            None => {
+                ranges.push((start, limit));
+                start = limit;
+            }
+        }
+    }
+    ranges.push((start, chars.len()));
+    ranges
 }
 
 fn highlight<'a>(text: &'a str, positions: &[usize]) -> Line<'a> {
@@ -280,6 +354,7 @@ fn build_shortcuts_line(model: &Model) -> Line<'static> {
             ("c", "containers"),
             ("l", "levels"),
             ("t", "toogle raw/msg"),
+            ("w", "wrap"),
             ("/", "search"),
         ]
     };
@@ -295,4 +370,104 @@ fn build_shortcuts_line(model: &Model) -> Line<'static> {
     spans.push(Span::raw(" "));
 
     Line::from(spans)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wrap(text: &str, width: usize) -> Vec<&str> {
+        let byte_at: Vec<usize> = text.char_indices().map(|(b, _)| b).chain([text.len()]).collect();
+        wrap_ranges(text, width)
+            .into_iter()
+            .map(|(start, end)| &text[byte_at[start]..byte_at[end]])
+            .collect()
+    }
+
+    #[test]
+    fn short_text_is_one_row() {
+        assert_eq!(wrap("short", 10), ["short"]);
+        assert_eq!(wrap("exactly10!", 10), ["exactly10!"]);
+        assert_eq!(wrap("", 10), [""]);
+    }
+
+    #[test]
+    fn breaks_at_the_last_space_that_fits() {
+        assert_eq!(wrap("the quick brown fox", 10), ["the quick", "brown fox"]);
+        assert_eq!(wrap("aaaa bbbb cccc", 9), ["aaaa bbbb", "cccc"]);
+    }
+
+    #[test]
+    fn cuts_words_longer_than_the_width() {
+        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrap("ab cdefghij", 4), ["ab", "cdef", "ghij"]);
+    }
+
+    #[test]
+    fn counts_chars_not_bytes() {
+        assert_eq!(wrap("zażółć gęślą", 6), ["zażółć", "gęślą"]);
+    }
+
+    #[test]
+    fn zero_width_keeps_one_row() {
+        assert_eq!(wrap("no room", 0), ["no room"]);
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+    use crate::{message::Message, plugins::Parsers, update::update};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn render(model: &Model, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| view(model, frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect()
+    }
+
+    fn model_with(lines: &[&str]) -> Model {
+        let mut model = Model::new(Parsers::built_in(), Vec::new());
+        let raw = lines.iter().map(|l| format!("web-1 | {l}")).collect();
+        update(&mut model, Message::LogsReceived(raw));
+        model
+    }
+
+    // the LOG column starts after the container (9), timestamp (23) and level (5) columns
+    fn log_column(screen: &[String]) -> Vec<String> {
+        screen
+            .iter()
+            .map(|row| row.chars().skip(1 + 9 + 1 + 23 + 1 + 5 + 1).collect::<String>())
+            .map(|s| s.trim_end_matches(['│', ' ']).to_string())
+            .collect()
+    }
+
+    #[test]
+    fn wraps_long_lines_and_fills_from_the_bottom() {
+        let mut model = model_with(&["first", "one two three four five six seven"]);
+        // 2 + 9 + 23 + 5 + 3 = 42 columns before LOG, 12 left for it
+        update(&mut model, Message::ToggleWrap);
+        // border, header, 5 log rows, border, status bar
+        let screen = log_column(&render(&model, 54, 9));
+        assert_eq!(
+            &screen[1..7],
+            ["LOG", "first", "one two", "three four", "five six", "seven"]
+        );
+
+        update(&mut model, Message::ToggleWrap);
+        let screen = log_column(&render(&model, 54, 9));
+        assert_eq!(&screen[2..4], ["first", "one two thre"]);
+    }
+
+    #[test]
+    fn drops_older_lines_that_no_longer_fit() {
+        let mut model = model_with(&["old", "a b c d e"]);
+        update(&mut model, Message::ToggleWrap);
+        // 3 rows for logs, the last line alone takes them: "a b", "c d", "e" with LOG 3 wide
+        let screen = log_column(&render(&model, 45, 7));
+        assert_eq!(&screen[2..5], ["a b", "c d", "e"]);
+    }
 }

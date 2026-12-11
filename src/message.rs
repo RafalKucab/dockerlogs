@@ -16,6 +16,7 @@ pub enum Message {
     ScrollTop,
     Follow,
     ToggleRawLog,
+    ToggleWrap,
 
     // popups
     OpenContainerPopup,

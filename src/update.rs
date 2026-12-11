@@ -50,6 +50,10 @@ fn handle(model: &mut Model, msg: Message, commands: &mut Vec<Command>) -> Optio
             model.raw_log = !model.raw_log;
             None
         }
+        Message::ToggleWrap => {
+            model.wrap_lines = !model.wrap_lines;
+            None
+        }
 
         Message::OpenContainerPopup => open_container_popup(model),
         Message::OpenLogLevelPopup => open_log_level_popup(model),
@@ -82,6 +86,7 @@ fn normal_key(key: &KeyEvent) -> Option<Message> {
         KeyCode::Char('c') => Some(Message::OpenContainerPopup),
         KeyCode::Char('l') => Some(Message::OpenLogLevelPopup),
         KeyCode::Char('t') => Some(Message::ToggleRawLog),
+        KeyCode::Char('w') => Some(Message::ToggleWrap),
         KeyCode::Up | KeyCode::Char('k') => Some(Message::ScrollUp(1)),
         KeyCode::Down | KeyCode::Char('j') => Some(Message::ScrollDown(1)),
         KeyCode::PageUp => Some(Message::ScrollUp(20)),
