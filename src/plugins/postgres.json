@@ -1,0 +1,10 @@
+{
+  "name": "postgres",
+  "image": "postgres",
+  "format": "regex",
+  "pattern": "^(?:.*? )?(?<level>DEBUG[1-5]|INFO|NOTICE|WARNING|ERROR|LOG|FATAL|PANIC):  (?<message>.*)$",
+  "fields": {
+    "message": "{message}",
+    "level": "{level}"
+  }
+}

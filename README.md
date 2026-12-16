@@ -119,6 +119,6 @@ exits with an error naming the file.
 
 ### Built-in plugins
 
-Built-in definitions cover Caddy (JSON), Grafana, Alloy, Loki, Prometheus (logfmt) and Kafka
-(regex). They live in `src/plugins/` and are listed in `DEFINITIONS` in `src/plugins/mod.rs`.
+Built-in definitions cover Caddy (JSON), Grafana, Alloy, Loki, Prometheus (logfmt), Kafka and
+PostgreSQL (regex). They live in `src/plugins/` and are listed in `DEFINITIONS` in `src/plugins/mod.rs`.
 They are embedded at build time.

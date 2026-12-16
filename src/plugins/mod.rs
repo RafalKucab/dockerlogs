@@ -30,7 +30,7 @@ impl LogLevel {
         }
     }
 
-    // level names, case ignored, plus `warning`
+    // level names, case ignored
     pub fn from_name(name: &str) -> Option<Self> {
         let level = [
             Self::Trace,
@@ -42,8 +42,14 @@ impl LogLevel {
         ]
         .into_iter()
         .find(|l| l.as_str().eq_ignore_ascii_case(name));
+
+        // level exceptions
         level.or_else(|| match name.to_ascii_lowercase().as_str() {
             "warning" => Some(Self::Warn),
+            // temporary for postgres logs
+            "log" | "notice" => Some(Self::Info),
+            "debug1" | "debug2" | "debug3" | "debug4" | "debug5" => Some(Self::Debug),
+            "panic" => Some(Self::Fatal),
             _ => None,
         })
     }
@@ -62,6 +68,7 @@ const DEFINITIONS: &[&str] = &[
     include_str!("loki.json"),
     include_str!("prometheus.json"),
     include_str!("kafka.json"),
+    include_str!("postgres.json"),
 ];
 
 #[derive(Debug)]
@@ -241,6 +248,69 @@ mod tests {
         }
         // kafka's startup script prints plain text
         assert_eq!(parse("apache/kafka:latest", "===> Configuring ..."), None);
+    }
+
+    // lines taken from the running postgres container
+    #[test]
+    fn parses_real_postgres_logs() {
+        let parsers = Parsers::built_in();
+        let parse = |line| {
+            parsers
+                .parse(Some("postgres:19"), line)
+                .map(|p| (p.level, p.message))
+        };
+        let cases = [
+            (
+                "2026-12-12 21:29:22.898 UTC [1] LOG:  database system is ready to accept connections",
+                LogLevel::Info,
+                "database system is ready to accept connections",
+            ),
+            (
+                r#"2026-12-14 20:25:02.707 UTC [4419] ERROR:  relation "lazydlogs_no_such_table" does not exist at character 15"#,
+                LogLevel::Error,
+                r#"relation "lazydlogs_no_such_table" does not exist at character 15"#,
+            ),
+            (
+                r#"2026-12-14 20:25:02.769 UTC [4426] FATAL:  database "lazydlogs_no_such_db" does not exist"#,
+                LogLevel::Fatal,
+                r#"database "lazydlogs_no_such_db" does not exist"#,
+            ),
+            (
+                "2026-12-14 20:25:02.818 UTC [4433] WARNING:  lazydlogs test warning",
+                LogLevel::Warn,
+                "lazydlogs test warning",
+            ),
+            // pg_ctl writes its progress dots right before the server's first line
+            (
+                "waiting for server to shut down....2026-12-12 21:29:22.772 UTC [53] LOG:  received fast shutdown request",
+                LogLevel::Info,
+                "received fast shutdown request",
+            ),
+            // with an empty `log_line_prefix`
+            (
+                "PANIC:  could not write to file",
+                LogLevel::Fatal,
+                "could not write to file",
+            ),
+            (
+                "DEBUG3:  checkpointer updated shared memory",
+                LogLevel::Debug,
+                "checkpointer updated shared memory",
+            ),
+        ];
+        for (line, level, message) in cases {
+            assert_eq!(parse(line), Some((level, message.to_string())), "{line}");
+        }
+
+        // follow-up lines of a message and initdb's output stay as they are
+        for line in [
+            "2026-12-14 20:25:02.707 UTC [4419] STATEMENT:  SELECT * FROM lazydlogs_no_such_table;",
+            "2026-12-14 20:25:02.818 UTC [4433] CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE",
+            "creating subdirectories ... ok",
+            "initdb: warning: enabling \"trust\" authentication for local connections",
+        ] {
+            assert_eq!(parse(line), None, "{line}");
+        }
     }
 
     #[test]
