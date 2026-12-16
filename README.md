@@ -24,6 +24,16 @@ cargo run --release
 
 `docker-compose` must be on your `PATH`.
 
+To read logs from standard input instead, pass `--stdin` (or `-`):
+
+```sh
+docker-compose logs -f -t --no-color | dockerlogs --stdin
+```
+
+Lines are expected in the `docker-compose logs` format, `container | timestamp message`, where the
+timestamp (`-t`) is optional. Lines without a `container | ` prefix are shown as they are. Keys
+still work, as they are read from the terminal. When the input ends, the lines stay on screen.
+
 ## Keys
 
 | Key                              | Action                    |

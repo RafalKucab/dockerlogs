@@ -76,6 +76,11 @@ pub fn spawn_logger(sender: mpsc::Sender<Message>, batch_size: usize) -> Result<
     Ok(child)
 }
 
+// reads piped logs, e.g. `docker-compose logs -f -t | dockerlogs --stdin`
+pub fn spawn_stdin_reader(sender: mpsc::Sender<Message>, batch_size: usize) {
+    thread::spawn(move || forward_lines(BufReader::new(std::io::stdin()), batch_size, &sender));
+}
+
 fn forward_lines<R: Read>(mut reader: BufReader<R>, batch_size: usize, sender: &mpsc::Sender<Message>) {
     let batch_size = batch_size.max(1);
     let mut batch = Vec::with_capacity(batch_size);

@@ -2,6 +2,7 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Docker(DockerCommand),
+    #[allow(unused)]
     Http(HttpCommand),
 }
 
@@ -13,5 +14,6 @@ pub enum DockerCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpCommand {
     // TODO: implement http client
+    #[allow(unused)]
     Send,
 }

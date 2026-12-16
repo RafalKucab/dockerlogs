@@ -180,6 +180,7 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
+ "filedescriptor",
  "mio",
  "parking_lot",
  "rustix",
@@ -297,9 +298,10 @@ dependencies = [
 
 [[package]]
 name = "dockerlogs"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
+ "crossterm",
  "ratatui",
  "regex",
  "serde",
