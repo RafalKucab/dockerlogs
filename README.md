@@ -11,18 +11,89 @@ scrollable table with container, timestamp, log level and message columns.
 - Filter by container and by log level
 - Fuzzy search on the raw message text, with matches highlighted
 - Toggle between the raw log line and the parsed message
-- Parsers for structured logs (currently Caddy's JSON logs) to extract the level and message
+- Parsers for JSON, logfmt and text logs to extract the level and message, with built-in ones
+  for Caddy, Grafana, Alloy, Loki, Prometheus, Kafka and PostgreSQL
 - Keeps the last 10,000 lines in memory
+
+## Installation
+
+`docker-compose` must be on your `PATH`.
+
+### With the install script (macOS, Linux)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/RafalKucab/dockerlogs/main/install.sh | sh
+```
+
+The script picks the build for your system and architecture, downloads the latest release and
+puts `dockerlogs` in `/usr/local/bin` if you can write there, or in `~/.local/bin` otherwise. It
+tells you if that directory is not on your `PATH`. To choose the version or the directory:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/RafalKucab/dockerlogs/main/install.sh | VERSION=v0.0.2 INSTALL_DIR="$HOME/bin" sh
+```
+
+To read the script before running it, download it first:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/RafalKucab/dockerlogs/main/install.sh
+less install.sh
+sh install.sh
+```
+
+Running the script again installs the latest release over the old one.
+
+The script needs `curl` or `wget`. Without curl, fetch it with wget:
+
+```sh
+wget -qO- https://raw.githubusercontent.com/RafalKucab/dockerlogs/main/install.sh | sh
+```
+
+### Manual download
+
+Download the archive for your system from the
+[releases page](https://github.com/RafalKucab/dockerlogs/releases):
+
+| System                | Archive                                                 |
+| --------------------- | ------------------------------------------------------- |
+| macOS (Apple Silicon) | `dockerlogs-<version>-aarch64-apple-darwin.tar.gz`      |
+| macOS (Intel)         | `dockerlogs-<version>-x86_64-apple-darwin.tar.gz`       |
+| Linux (x86_64)        | `dockerlogs-<version>-x86_64-unknown-linux-gnu.tar.gz`  |
+| Linux (ARM64)         | `dockerlogs-<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| Windows (x86_64)      | `dockerlogs-<version>-x86_64-pc-windows-msvc.zip`       |
+
+Unpack it and move `dockerlogs` (`dockerlogs.exe` on Windows) to a directory on your `PATH`.
+
+If you downloaded the archive with a browser on macOS, the system may block the binary as coming
+from an unidentified developer. Remove the quarantine flag to allow it:
+
+```sh
+xattr -d com.apple.quarantine /usr/local/bin/dockerlogs
+```
+
+### From source
+
+With [Rust](https://rustup.rs) 1.85 or newer:
+
+```sh
+cargo install --git https://github.com/RafalKucab/dockerlogs
+```
+
+or from a clone of the repository:
+
+```sh
+cargo install --path .
+```
+
+Both put `dockerlogs` in `~/.cargo/bin`.
 
 ## Usage
 
 Run it from a directory containing a `docker-compose.yml`:
 
 ```sh
-cargo run --release
+dockerlogs
 ```
-
-`docker-compose` must be on your `PATH`.
 
 To read logs from standard input instead, pass `--stdin` (or `-`):
 
